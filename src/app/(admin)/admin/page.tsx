@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { 
   Home, Users, Briefcase, FileText, ArrowRight, Phone, 
-  MessageSquare, TrendingUp, Clock, Activity, Globe, CheckCircle 
+  MessageSquare, TrendingUp, Clock, Activity, Globe, CheckCircle, Power 
 } from 'lucide-react';
 import Link from 'next/link';
 import toast from 'react-hot-toast';
@@ -66,8 +66,32 @@ export default function AdminDashboard() {
   const [analyticsLoading, setAnalyticsLoading] = useState(true);
   const [timeframe, setTimeframe] = useState<'7_days' | '30_days'>('30_days');
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [siteUnavailable, setSiteUnavailable] = useState(false);
+  const [siteModalOpen, setSiteModalOpen] = useState(false);
+  const [siteUpdating, setSiteUpdating] = useState(false);
 
   useEffect(() => {
+    const getCookie = (name: string) => {
+      const value = `; ${document.cookie}`;
+      const parts = value.split(`; ${name}=`);
+      if (parts.length === 2) return parts.pop()?.split(';').shift() || '';
+      return '';
+    };
+    const superAdmin = getCookie('admin_role') === 'super_admin';
+    setIsSuperAdmin(superAdmin);
+
+    if (superAdmin) {
+      fetch('/api/admin/site-availability')
+        .then(async res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (data?.success && typeof data.settings?.siteUnavailable === 'boolean') {
+            setSiteUnavailable(data.settings.siteUnavailable);
+          }
+        })
+        .catch(() => {});
+    }
+
     // SWR / Instant Cache Hydration for 0ms perceived lag
     try {
       const cachedStats = sessionStorage.getItem('admin_stats_cache');
@@ -184,7 +208,22 @@ export default function AdminDashboard() {
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1A1800] font-[var(--font-playfair)] tracking-tight">Dashboard Overview</h1>
           <p className="text-xs text-gray-400 font-bold uppercase tracking-wider mt-1.5">Real-time business telemetry and incoming forms</p>
         </div>
-        <div className="flex items-center gap-2 self-start sm:self-center">
+        <div className="flex items-center gap-2 self-start sm:self-center flex-wrap">
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setSiteModalOpen(true)}
+              className={`flex items-center gap-1.5 text-xs font-extrabold px-3.5 py-2 border rounded-xl shadow-sm hover:shadow transition-all cursor-pointer ${
+                siteUnavailable
+                  ? 'bg-red-600 text-white border-red-600 hover:bg-red-700'
+                  : 'text-gray-600 hover:text-red-600 border-gray-200 hover:border-red-200 bg-white'
+              }`}
+              title={siteUnavailable ? 'Restore public website' : 'Set public website to Site Unavailable (503)'}
+            >
+              <Power size={13} />
+              {siteUnavailable ? 'Site Unavailable: ON' : 'Site Control'}
+            </button>
+          )}
           <Link 
             href="/admin/marketing/tracking"
             className="flex items-center gap-1.5 text-xs font-extrabold text-[#C9A227] hover:text-[#1A1800] px-3.5 py-2 border border-[#E8D5A3] bg-white rounded-xl shadow-sm hover:shadow transition-all"
@@ -729,6 +768,83 @@ export default function AdminDashboard() {
           </div>
         </div>
       </div>
+
+      {isSuperAdmin && siteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-gray-100 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className={`p-2.5 rounded-xl ${siteUnavailable ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
+                <Power size={20} />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-gray-900">
+                  {siteUnavailable ? 'Restore Public Website?' : 'Set Public Website Unavailable?'}
+                </h3>
+                <p className="text-xs text-gray-500">Super Admin Site Availability Control</p>
+              </div>
+            </div>
+
+            <p className="text-sm text-gray-600 leading-relaxed">
+              {siteUnavailable
+                ? 'This will immediately bring all public website pages back online.'
+                : 'This will show an HTTP 503 "Site Unavailable" notice on all public pages. The Admin portal (/admin) will stay accessible so you can restore the site anytime.'}
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={siteUpdating}
+                onClick={() => setSiteModalOpen(false)}
+                className="px-4 py-2 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-xl transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={siteUpdating}
+                onClick={async () => {
+                  setSiteUpdating(true);
+                  try {
+                    const nextState = !siteUnavailable;
+                    const res = await fetch('/api/admin/site-availability', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ siteUnavailable: nextState }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data?.success) {
+                      toast.error(data?.error || 'Failed to update site status');
+                      return;
+                    }
+                    setSiteUnavailable(nextState);
+                    setSiteModalOpen(false);
+                    toast.success(
+                      nextState
+                        ? 'Public site set to Site Unavailable (503).'
+                        : 'Public website restored and live!'
+                    );
+                  } catch {
+                    toast.error('Network error while updating site status');
+                  } finally {
+                    setSiteUpdating(false);
+                  }
+                }}
+                className={`px-4 py-2 text-xs font-bold text-white rounded-xl transition-colors cursor-pointer disabled:opacity-60 ${
+                  siteUnavailable
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {siteUpdating
+                  ? 'Updating...'
+                  : siteUnavailable
+                  ? 'Restore Site Now'
+                  : 'Confirm Site Unavailable'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

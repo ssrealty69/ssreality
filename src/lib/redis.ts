@@ -37,6 +37,33 @@ export async function setCached<T>(key: string, value: T, ttlSeconds = 3600): Pr
   } catch { /* silent */ }
 }
 
+export async function setPersistent<T>(key: string, value: T): Promise<boolean> {
+  try {
+    const r = getRedis();
+    if (!r) return false;
+    await r.set(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getCachedWithTimeout<T>(key: string, timeoutMs = 1500): Promise<T | null> {
+  try {
+    const r = getRedis();
+    if (!r) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), timeoutMs);
+    });
+    const value = await Promise.race([r.get<T>(key), timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    return value;
+  } catch {
+    return null;
+  }
+}
+
 export async function invalidateCache(pattern: string): Promise<void> {
   try {
     const r = getRedis();
