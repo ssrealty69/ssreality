@@ -48,6 +48,7 @@ function parseCloudinaryAssetUrl(rawUrl: string): {
   deliveryType: 'upload' | 'authenticated' | 'private';
   publicId: string;
   ext: string;
+  apiFormat: string;
 } | null {
   try {
     const parsed = new URL(rawUrl);
@@ -71,9 +72,17 @@ function parseCloudinaryAssetUrl(rawUrl: string): {
 
     const extMatch = fullPath.match(/\.([a-z0-9]+)$/i);
     const ext = extMatch ? extMatch[1] : '';
-    const publicId = ext ? fullPath.slice(0, -(ext.length + 1)) : fullPath;
+    // For Cloudinary `raw` resources, the extension (if any) is part of public_id itself,
+    // whereas `image`/`video` resources separate public_id from format extension.
+    const publicId =
+      resourceType === 'raw'
+        ? fullPath
+        : ext
+        ? fullPath.slice(0, -(ext.length + 1))
+        : fullPath;
+    const apiFormat = resourceType === 'raw' ? '' : ext;
 
-    return { resourceType, deliveryType, publicId, ext };
+    return { resourceType, deliveryType, publicId, ext, apiFormat };
   } catch {
     return null;
   }
@@ -99,11 +108,15 @@ export async function GET(req: NextRequest) {
   try {
     // Generate an authenticated Cloudinary API download URL so restricted PDFs
     // under image/upload and raw files both succeed without 401 ACL errors.
-    const privateDownloadUrl = cloudinary.utils.private_download_url(asset.publicId, asset.ext, {
-      resource_type: asset.resourceType,
-      type: asset.deliveryType,
-      attachment: true,
-    });
+    const privateDownloadUrl = cloudinary.utils.private_download_url(
+      asset.publicId,
+      asset.apiFormat,
+      {
+        resource_type: asset.resourceType,
+        type: asset.deliveryType,
+        attachment: true,
+      }
+    );
 
     let upstreamRes = await fetch(privateDownloadUrl, { cache: 'no-store' });
 

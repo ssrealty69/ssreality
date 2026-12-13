@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Briefcase, MapPin, Clock, ArrowRight, Star, Users, Target, Rocket, IndianRupee, X, Upload, CheckCircle2, Loader2 } from 'lucide-react';
+import { Briefcase, MapPin, Clock, ArrowRight, Star, Users, Target, Rocket, IndianRupee, X, Upload, CheckCircle2, Loader2, AlertCircle, FileCheck2 } from 'lucide-react';
 import Link from 'next/link';
 import { useTracking } from '@/components/tracking/TrackingProvider';
+import toast from 'react-hot-toast';
 
 const jobs = [
   {
@@ -33,45 +34,79 @@ export default function CareersPage() {
   const [selectedJob, setSelectedJob] = useState<any>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
 
   const handleApply = (job: any) => {
     setSelectedJob(job);
+    setFormError(null);
+    setSelectedFileName(null);
+    setIsSuccess(false);
     setIsModalOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setIsSubmitting(true);
-    
-    const formData = new FormData(e.currentTarget);
-    formData.append('position', selectedJob.title);
+    setFormError(null);
 
+    const formEl = e.currentTarget;
+    const formData = new FormData(formEl);
+    const phoneVal = String(formData.get('phone') || '').replace(/\D/g, '');
+    const ageVal = parseInt(String(formData.get('age') || ''), 10);
+
+    if (phoneVal.length !== 10) {
+      setFormError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    if (isNaN(ageVal) || ageVal < 16 || ageVal > 80) {
+      setFormError('Please enter a valid age between 16 and 80 years.');
+      return;
+    }
+
+    formData.set('phone', phoneVal);
+    formData.append('position', selectedJob?.title || 'Field Sales Associate');
+
+    setIsSubmitting(true);
     try {
       const res = await fetch('/api/careers', {
         method: 'POST',
         body: formData,
       });
 
-      if (res.ok) {
-        // Fire CompleteRegistration event for dynamic remarketing
-        fireEvent('CompleteRegistration', {
-          content_name: 'Job Application',
-          position: selectedJob?.title,
-          name: formData.get('name'),
-          phone: formData.get('phone'),
-          age: formData.get('age')
-        });
+      const data = await res.json().catch(() => ({}));
 
+      if (res.ok && data?.success) {
+        try {
+          fireEvent('CompleteRegistration', {
+            content_name: 'Job Application',
+            position: selectedJob?.title,
+            name: formData.get('name'),
+            phone: phoneVal,
+            age: String(ageVal),
+          });
+        } catch {
+          // Never block application success on analytics failure
+        }
+
+        toast.success('Application submitted successfully!');
         setIsSuccess(true);
+        formEl.reset();
+        setSelectedFileName(null);
         setTimeout(() => {
           setIsModalOpen(false);
           setIsSuccess(false);
           setSelectedJob(null);
         }, 3000);
+      } else {
+        const msg = data?.error || `Failed to submit application (HTTP ${res.status}). Please try again.`;
+        setFormError(msg);
+        toast.error(msg);
       }
     } catch (error) {
       console.error(error);
-      alert('Something went wrong. Please try again.');
+      const msg = 'Network error. Please check your connection and try again.';
+      setFormError(msg);
+      toast.error(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -272,12 +307,19 @@ export default function CareersPage() {
                   </motion.div>
                 ) : (
                   <form onSubmit={handleSubmit} className="space-y-5">
+                    {formError && (
+                      <div className="flex items-start gap-2.5 rounded-xl bg-red-50 border border-red-200 p-3 text-xs font-semibold text-red-700">
+                        <AlertCircle size={16} className="shrink-0 mt-0.5 text-red-600" />
+                        <span>{formError}</span>
+                      </div>
+                    )}
                     <div>
                       <label className="block text-[10px] font-black text-[#6b6450] uppercase tracking-widest mb-1.5 ml-1">Full Name *</label>
                       <input 
                         required
                         name="name"
                         type="text" 
+                        onChange={() => formError && setFormError(null)}
                         placeholder="Enter your name"
                         className="w-full bg-[#FFFEF5] border border-[#E8D5A3] rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-[#C9A227] transition-all"
                       />
@@ -294,26 +336,29 @@ export default function CareersPage() {
                             required
                             name="phone"
                             type="tel" 
+                            inputMode="numeric"
                             maxLength={10}
                             minLength={10}
                             pattern="[0-9]{10}"
                             placeholder="XXXXXXXXXX"
-                            onKeyPress={(e) => {
-                              if (!/[0-9]/.test(e.key)) {
-                                e.preventDefault();
-                              }
+                            onChange={(e) => {
+                              e.target.value = e.target.value.replace(/\D/g, '').slice(0, 10);
+                              if (formError) setFormError(null);
                             }}
                             className="w-full bg-[#FFFEF5] border border-[#E8D5A3] rounded-xl pl-12 pr-4 py-3 text-sm focus:outline-none focus:border-[#C9A227] transition-all"
                           />
                         </div>
                       </div>
                       <div>
-                        <label className="block text-[10px] font-black text-[#6b6450] uppercase tracking-widest mb-1.5 ml-1">Age *</label>
+                        <label className="block text-[10px] font-black text-[#6b6450] uppercase tracking-widest mb-1.5 ml-1">Age (16–80) *</label>
                         <input 
                           required
                           name="age"
                           type="number" 
-                          placeholder="Years"
+                          min={16}
+                          max={80}
+                          onChange={() => formError && setFormError(null)}
+                          placeholder="e.g. 22"
                           className="w-full bg-[#FFFEF5] border border-[#E8D5A3] rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-[#C9A227] transition-all"
                         />
                       </div>
@@ -325,12 +370,36 @@ export default function CareersPage() {
                         <input 
                           name="resume"
                           type="file" 
-                          accept=".pdf,.doc,.docx"
+                          accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) {
+                              setSelectedFileName(null);
+                              return;
+                            }
+                            if (file.size > 5 * 1024 * 1024) {
+                              setFormError('Resume file too large. Maximum 5MB allowed.');
+                              e.target.value = '';
+                              setSelectedFileName(null);
+                              return;
+                            }
+                            setFormError(null);
+                            setSelectedFileName(`${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`);
+                          }}
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                         />
-                        <div className="w-full bg-[#FFFEF5] border-2 border-dashed border-[#E8D5A3] rounded-xl px-4 py-4 text-center group-hover:border-[#C9A227] transition-all">
-                          <Upload size={20} className="mx-auto text-[#C9A227] mb-2" />
-                          <p className="text-[10px] text-[#6b6450] font-bold">PDF, DOCX (Max 5MB)</p>
+                        <div className={`w-full bg-[#FFFEF5] border-2 border-dashed rounded-xl px-4 py-4 text-center transition-all ${selectedFileName ? 'border-emerald-400 bg-emerald-50/30' : 'border-[#E8D5A3] group-hover:border-[#C9A227]'}`}>
+                          {selectedFileName ? (
+                            <>
+                              <FileCheck2 size={20} className="mx-auto text-emerald-600 mb-1.5" />
+                              <p className="text-[11px] text-emerald-700 font-bold truncate">{selectedFileName}</p>
+                            </>
+                          ) : (
+                            <>
+                              <Upload size={20} className="mx-auto text-[#C9A227] mb-2" />
+                              <p className="text-[10px] text-[#6b6450] font-bold">PDF, DOC, DOCX (Max 5MB)</p>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>

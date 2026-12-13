@@ -11,7 +11,37 @@ const isDev = process.env.NODE_ENV !== 'production';
 
 // Resume file constraints
 const MAX_RESUME_SIZE = 5 * 1024 * 1024; // 5MB max for resumes
-const ALLOWED_RESUME_TYPES = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+const ALLOWED_RESUME_TYPES = new Set([
+  'application/pdf',
+  'application/x-pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/octet-stream',
+  '',
+]);
+
+function detectResumeExtension(file: File): 'pdf' | 'doc' | 'docx' | null {
+  const lowerName = (file.name || '').toLowerCase();
+  if (lowerName.endsWith('.pdf') || file.type === 'application/pdf' || file.type === 'application/x-pdf') {
+    return 'pdf';
+  }
+  if (lowerName.endsWith('.doc') || file.type === 'application/msword') {
+    return 'doc';
+  }
+  if (
+    lowerName.endsWith('.docx') ||
+    file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return 'docx';
+  }
+  return null;
+}
+
+function mimeForExtension(ext: 'pdf' | 'doc' | 'docx'): string {
+  if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'doc') return 'application/msword';
+  return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+}
 
 export async function POST(req: NextRequest) {
   // ── Rate limiting: 5 submissions per 10 minutes per IP ───────────────────
@@ -51,37 +81,40 @@ export async function POST(req: NextRequest) {
     // Validate age is a reasonable number
     const ageNum = parseInt(sanitizedAge, 10);
     if (isNaN(ageNum) || ageNum < 16 || ageNum > 80) {
-      return NextResponse.json({ success: false, error: 'Please provide a valid age' }, { status: 400 });
+      return NextResponse.json(
+        { success: false, error: 'Please enter a valid age between 16 and 80 years.' },
+        { status: 400 }
+      );
     }
 
     // ── Resume file type + size validation ────────────────────────────────
+    let resumeExt: 'pdf' | 'doc' | 'docx' | null = null;
     if (resume && resume.size > 0) {
       if (resume.size > MAX_RESUME_SIZE) {
         return NextResponse.json({ success: false, error: 'Resume file too large. Maximum 5MB allowed.' }, { status: 400 });
       }
-      if (!ALLOWED_RESUME_TYPES.includes(resume.type)) {
-        return NextResponse.json({ success: false, error: 'Only PDF and Word documents are accepted for resumes.' }, { status: 400 });
+      resumeExt = detectResumeExtension(resume);
+      if (!resumeExt || !ALLOWED_RESUME_TYPES.has(resume.type)) {
+        return NextResponse.json(
+          { success: false, error: 'Only PDF, DOC, and DOCX files are accepted for resumes.' },
+          { status: 400 }
+        );
       }
     }
 
     await connectDB();
 
     let resumeUrl = 'Not Provided';
-    if (resume && resume.size > 0) {
+    let resumeBuffer: Buffer | null = null;
+    if (resume && resume.size > 0 && resumeExt) {
+      resumeBuffer = Buffer.from(await resume.arrayBuffer());
       try {
-        const bytes = await resume.arrayBuffer();
-        const buffer = Buffer.from(bytes);
-        const base64 = `data:${resume.type};base64,${buffer.toString('base64')}`;
-        const ext =
-          resume.type === 'application/pdf'
-            ? 'pdf'
-            : resume.type === 'application/msword'
-            ? 'doc'
-            : 'docx';
+        const effectiveMime = mimeForExtension(resumeExt);
+        const base64 = `data:${effectiveMime};base64,${resumeBuffer.toString('base64')}`;
         const uploadRes = await cloudinary.uploader.upload(base64, {
           folder: 'ss-realty/resumes',
           resource_type: 'raw',
-          public_id: `resume_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`,
+          public_id: `resume_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${resumeExt}`,
         });
         resumeUrl = uploadRes.secure_url;
       } catch (uploadError) {
@@ -101,21 +134,22 @@ export async function POST(req: NextRequest) {
       isRead: false,
     });
 
-    // Send Email
+    // Send Email (non-blocking — DB save already succeeded)
     if (process.env.EMAIL_PASS && process.env.EMAIL_USER) {
-      const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-          user: process.env.EMAIL_USER,
-          pass: process.env.EMAIL_PASS,
-        },
-      });
+      try {
+        const transporter = nodemailer.createTransport({
+          service: 'gmail',
+          auth: {
+            user: process.env.EMAIL_USER,
+            pass: process.env.EMAIL_PASS,
+          },
+        });
 
-      const mailOptions: Record<string, unknown> = {
-        from: `"SS Realty Careers" <${process.env.EMAIL_USER}>`,
-        to: 'ssrealtyteams@gmail.com',
-        subject: `💼 New Job Application: ${sanitizedPosition} from ${sanitizedName}`,
-        html: `
+        const mailOptions: Record<string, unknown> = {
+          from: `"SS Realty Careers" <${process.env.EMAIL_USER}>`,
+          to: 'ssrealtyteams@gmail.com',
+          subject: `💼 New Job Application: ${sanitizedPosition} from ${sanitizedName}`,
+          html: `
           <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; border: 2px solid #c9a227; border-radius: 16px; overflow: hidden; background-color: #fffef5;">
             <div style="background: #1A1800; padding: 30px; text-align: center; border-bottom: 4px solid #c9a227;">
               <h1 style="color: #c9a227; margin: 0; font-size: 26px; text-transform: uppercase; letter-spacing: 3px;">Job Application</h1>
@@ -163,17 +197,19 @@ export async function POST(req: NextRequest) {
             </div>
           </div>
         `,
-      };
+        };
 
-      if (resume && resume.size > 0) {
-        const buffer = Buffer.from(await resume.arrayBuffer());
-        mailOptions.attachments = [{
-          filename: resume.name.slice(0, 100), // Limit filename length
-          content: buffer,
-        }];
+        if (resume && resumeBuffer && resume.size > 0) {
+          mailOptions.attachments = [{
+            filename: (resume.name || `resume.${resumeExt || 'pdf'}`).slice(0, 100),
+            content: resumeBuffer,
+          }];
+        }
+
+        await transporter.sendMail(mailOptions as Parameters<typeof transporter.sendMail>[0]);
+      } catch (mailError) {
+        console.error('Careers email notification error (application still saved):', mailError);
       }
-
-      await transporter.sendMail(mailOptions as Parameters<typeof transporter.sendMail>[0]);
     }
 
     return NextResponse.json({ success: true, data: { _id: application._id } }, { status: 201 });
