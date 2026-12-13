@@ -72,10 +72,16 @@ export async function POST(req: NextRequest) {
         const bytes = await resume.arrayBuffer();
         const buffer = Buffer.from(bytes);
         const base64 = `data:${resume.type};base64,${buffer.toString('base64')}`;
+        const ext =
+          resume.type === 'application/pdf'
+            ? 'pdf'
+            : resume.type === 'application/msword'
+            ? 'doc'
+            : 'docx';
         const uploadRes = await cloudinary.uploader.upload(base64, {
           folder: 'ss-realty/resumes',
-          resource_type: 'auto',
-          unique_filename: true,
+          resource_type: 'raw',
+          public_id: `resume_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`,
         });
         resumeUrl = uploadRes.secure_url;
       } catch (uploadError) {
